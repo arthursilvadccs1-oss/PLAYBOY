@@ -1,0 +1,30 @@
+{
+  "name": "bot-playboy",
+  "version": "1.0.0",
+  "description": "Bot de boas-vindas para a comunidade PlayBoy no Discord.",
+  "main": "index.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "node --watch index.js",
+    "preview": "node scripts/preview-welcome.js",
+    "preview:leave": "node scripts/preview-farewell.js",
+    "test:live": "node scripts/live-test-welcome.js",
+    "test:live:leave": "node scripts/live-test-farewell.js",
+    "test:live:tickets": "node scripts/live-test-ticket-flow.js",
+    "ticket:setup": "node scripts/setup-ticket-system.js",
+    "ticket:panel": "node scripts/deploy-ticket-panel.js",
+    "giveaway:panel": "node scripts/deploy-giveaway-panel.js",
+    "f4:panel": "node scripts/deploy-f4-panel.js",
+    "rules:deploy": "node scripts/deploy-rules-message.js",
+    "announcement:panel": "node scripts/deploy-announcement-panel.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@discordjs/voice": "^0.19.2",
+    "discord.js": "^14.19.3",
+    "dotenv": "^16.5.0"
+  }
+}
