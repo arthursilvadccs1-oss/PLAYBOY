@@ -7,6 +7,7 @@ const {
 
 const DEFAULT_AUTO_ROLE_ID = "829116741040865331";
 const MEMBER_EVENT_DEDUP_WINDOW_MS = 10_000;
+const MEMBER_EVENT_RECENT_MESSAGE_LIMIT = 10;
 
 function getWelcomeColor() {
   return (
@@ -176,6 +177,78 @@ function shouldSkipDuplicateMemberEvent(client, member, eventName) {
   return false;
 }
 
+function getMemberEventReferenceTimestamp(member, eventName) {
+  if (eventName === "guildMemberAdd" && typeof member.joinedTimestamp === "number") {
+    return member.joinedTimestamp;
+  }
+
+  return Date.now();
+}
+
+function embedsMatch(a, b) {
+  return a?.title === b?.title && a?.description === b?.description;
+}
+
+async function findRecentMatchingNotificationMessages(
+  channel,
+  client,
+  embedPayload,
+  referenceTimestamp
+) {
+  const botUserId = client.user?.id;
+
+  if (!botUserId) {
+    return [];
+  }
+
+  const recentMessages = await channel.messages
+    .fetch({ limit: MEMBER_EVENT_RECENT_MESSAGE_LIMIT })
+    .catch(() => null);
+
+  if (!recentMessages) {
+    return [];
+  }
+
+  return [...recentMessages.values()]
+    .filter((message) => {
+      if (message.author?.id !== botUserId) {
+        return false;
+      }
+
+      if (
+        Math.abs(message.createdTimestamp - referenceTimestamp) >
+        MEMBER_EVENT_DEDUP_WINDOW_MS
+      ) {
+        return false;
+      }
+
+      return embedsMatch(message.embeds[0], embedPayload);
+    })
+    .sort((left, right) => left.createdTimestamp - right.createdTimestamp);
+}
+
+async function cleanupDuplicateNotificationMessages(
+  channel,
+  client,
+  embedPayload,
+  referenceTimestamp
+) {
+  const matchingMessages = await findRecentMatchingNotificationMessages(
+    channel,
+    client,
+    embedPayload,
+    referenceTimestamp
+  );
+
+  if (matchingMessages.length <= 1) {
+    return;
+  }
+
+  for (const duplicateMessage of matchingMessages.slice(1)) {
+    await duplicateMessage.delete().catch(() => null);
+  }
+}
+
 async function assignAutoRole(member) {
   const roleId = getAutoRoleId();
 
@@ -255,7 +328,7 @@ async function resolveTargetChannel(guild, envKeys) {
 }
 
 async function sendMemberEmbed(member, options) {
-  const { channelKeys, buildEmbed, successLabel } = options;
+  const { channelKeys, buildEmbed, eventName, successLabel } = options;
   const channel = await resolveTargetChannel(member.guild, channelKeys);
 
   if (!channel) {
@@ -265,10 +338,38 @@ async function sendMemberEmbed(member, options) {
     return;
   }
 
+  const embed = buildEmbed(member);
+  const embedPayload = embed.toJSON();
+  const referenceTimestamp = getMemberEventReferenceTimestamp(member, eventName);
+
   try {
+    const existingMessages = await findRecentMatchingNotificationMessages(
+      channel,
+      member.client,
+      embedPayload,
+      referenceTimestamp
+    );
+
+    if (existingMessages.length > 0) {
+      await cleanupDuplicateNotificationMessages(
+        channel,
+        member.client,
+        embedPayload,
+        referenceTimestamp
+      );
+      return;
+    }
+
     await channel.send({
-      embeds: [buildEmbed(member)],
+      embeds: [embed],
     });
+
+    await cleanupDuplicateNotificationMessages(
+      channel,
+      member.client,
+      embedPayload,
+      referenceTimestamp
+    );
   } catch (error) {
     console.error(`Erro ao enviar mensagem de ${successLabel}:`, error);
   }
@@ -291,6 +392,7 @@ function registerMemberNotifications(client) {
     await assignAutoRole(member);
     await sendMemberEmbed(member, {
       channelKeys: ["WELCOME_CHANNEL_ID"],
+      eventName: "guildMemberAdd",
       buildEmbed: buildWelcomeEmbed,
       successLabel: "boas-vindas",
     });
@@ -303,6 +405,7 @@ function registerMemberNotifications(client) {
 
     await sendMemberEmbed(member, {
       channelKeys: ["LEAVE_CHANNEL_ID", "WELCOME_CHANNEL_ID"],
+      eventName: "guildMemberRemove",
       buildEmbed: buildFarewellEmbed,
       successLabel: "saida",
     });
