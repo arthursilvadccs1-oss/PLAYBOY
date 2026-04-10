@@ -6,6 +6,7 @@ const {
 } = require("./config");
 
 const DEFAULT_AUTO_ROLE_ID = "829116741040865331";
+const MEMBER_EVENT_DEDUP_WINDOW_MS = 10_000;
 
 function getWelcomeColor() {
   return (
@@ -132,6 +133,49 @@ function canSendToChannel(channel, botMember) {
   );
 }
 
+function getMemberNotificationsRuntime(client) {
+  if (!client.__playboyMemberNotificationsRuntime) {
+    client.__playboyMemberNotificationsRuntime = {
+      recentEvents: new Map(),
+      registered: false,
+    };
+  }
+
+  return client.__playboyMemberNotificationsRuntime;
+}
+
+function cleanupRecentMemberEvents(runtime, now) {
+  for (const [key, timestamp] of runtime.recentEvents) {
+    if (now - timestamp > MEMBER_EVENT_DEDUP_WINDOW_MS) {
+      runtime.recentEvents.delete(key);
+    }
+  }
+}
+
+function buildMemberEventKey(member, eventName) {
+  const joinMarker =
+    eventName === "guildMemberAdd" ? member.joinedTimestamp || "unknown" : "static";
+
+  return [eventName, member.guild.id, member.id, joinMarker].join(":");
+}
+
+function shouldSkipDuplicateMemberEvent(client, member, eventName) {
+  const runtime = getMemberNotificationsRuntime(client);
+  const now = Date.now();
+
+  cleanupRecentMemberEvents(runtime, now);
+
+  const key = buildMemberEventKey(member, eventName);
+  const previousTimestamp = runtime.recentEvents.get(key);
+
+  if (previousTimestamp && now - previousTimestamp <= MEMBER_EVENT_DEDUP_WINDOW_MS) {
+    return true;
+  }
+
+  runtime.recentEvents.set(key, now);
+  return false;
+}
+
 async function assignAutoRole(member) {
   const roleId = getAutoRoleId();
 
@@ -231,7 +275,19 @@ async function sendMemberEmbed(member, options) {
 }
 
 function registerMemberNotifications(client) {
+  const runtime = getMemberNotificationsRuntime(client);
+
+  if (runtime.registered) {
+    return;
+  }
+
+  runtime.registered = true;
+
   client.on("guildMemberAdd", async (member) => {
+    if (shouldSkipDuplicateMemberEvent(client, member, "guildMemberAdd")) {
+      return;
+    }
+
     await assignAutoRole(member);
     await sendMemberEmbed(member, {
       channelKeys: ["WELCOME_CHANNEL_ID"],
@@ -241,6 +297,10 @@ function registerMemberNotifications(client) {
   });
 
   client.on("guildMemberRemove", async (member) => {
+    if (shouldSkipDuplicateMemberEvent(client, member, "guildMemberRemove")) {
+      return;
+    }
+
     await sendMemberEmbed(member, {
       channelKeys: ["LEAVE_CHANNEL_ID", "WELCOME_CHANNEL_ID"],
       buildEmbed: buildFarewellEmbed,

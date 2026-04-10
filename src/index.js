@@ -19,7 +19,15 @@ const client = new Client({
   ],
 });
 
+let hasStarted = false;
+
 function startBot() {
+  if (hasStarted) {
+    return client;
+  }
+
+  hasStarted = true;
+
   client.once("clientReady", () => {
     console.log(`Bot online como ${client.user.tag}.`);
   });
@@ -41,6 +49,8 @@ function startBot() {
   }
 
   client.login(token);
+
+  return client;
 }
 
 if (require.main === module) {
