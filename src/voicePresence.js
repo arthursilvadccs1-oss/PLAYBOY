@@ -12,7 +12,11 @@ const { getEnvValue } = require("./config");
 
 const DEFAULT_VOICE_CHANNEL_ID = "1450130455641722991";
 const REJOIN_DELAY_MS = 5_000;
+const MAX_REJOIN_DELAY_MS = 60_000;
 const KEEP_ALIVE_INTERVAL_MS = 60_000;
+
+let reconnectTimer = null;
+let reconnectAttempt = 0;
 
 function getVoiceChannelId() {
   return getEnvValue("VOICE_CHANNEL_ID") || DEFAULT_VOICE_CHANNEL_ID;
@@ -25,10 +29,46 @@ function isVoiceChannel(channel) {
   );
 }
 
+function getReconnectDelay() {
+  return Math.min(
+    REJOIN_DELAY_MS * 2 ** Math.max(reconnectAttempt - 1, 0),
+    MAX_REJOIN_DELAY_MS
+  );
+}
+
 function scheduleReconnect(client, reason) {
-  setTimeout(() => {
+  if (reconnectTimer) {
+    return;
+  }
+
+  reconnectAttempt += 1;
+  const delay = getReconnectDelay();
+
+  console.warn(
+    `Tentando reconectar na call em ${Math.round(delay / 1000)}s [motivo: ${reason}, tentativa: ${reconnectAttempt}].`
+  );
+
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
     void ensureVoicePresence(client, reason);
-  }, REJOIN_DELAY_MS);
+  }, delay);
+
+  reconnectTimer.unref?.();
+}
+
+function resetReconnectState() {
+  reconnectAttempt = 0;
+
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
+function destroyConnection(connection) {
+  if (connection.state.status !== VoiceConnectionStatus.Destroyed) {
+    connection.destroy();
+  }
 }
 
 async function fetchTargetVoiceChannel(client) {
@@ -84,16 +124,16 @@ async function ensureVoicePresence(client, reason = "startup") {
     existingConnection &&
     existingConnection.joinConfig.channelId === channel.id &&
     existingChannelId === channel.id &&
-    existingConnection.state.status !== VoiceConnectionStatus.Destroyed
+    existingConnection.state.status === VoiceConnectionStatus.Ready
   ) {
     return existingConnection;
   }
 
   if (
     existingConnection &&
-    existingConnection.joinConfig.channelId !== channel.id
+    existingConnection.state.status !== VoiceConnectionStatus.Destroyed
   ) {
-    existingConnection.destroy();
+    destroyConnection(existingConnection);
   }
 
   const connection = joinVoiceChannel({
@@ -108,6 +148,7 @@ async function ensureVoicePresence(client, reason = "startup") {
     connection.__playboyVoiceBound = true;
 
     connection.on(VoiceConnectionStatus.Ready, () => {
+      resetReconnectState();
       console.log(
         `Bot conectado na call ${channel.name} (${channel.id}) [motivo: ${reason}].`
       );
@@ -115,10 +156,6 @@ async function ensureVoicePresence(client, reason = "startup") {
 
     connection.on(VoiceConnectionStatus.Disconnected, () => {
       scheduleReconnect(client, "disconnected");
-    });
-
-    connection.on(VoiceConnectionStatus.Destroyed, () => {
-      scheduleReconnect(client, "destroyed");
     });
 
     connection.on("error", (error) => {
@@ -131,7 +168,7 @@ async function ensureVoicePresence(client, reason = "startup") {
     await entersState(connection, VoiceConnectionStatus.Ready, 20_000);
   } catch (error) {
     console.error("Falha ao conectar o bot na call configurada:", error);
-    connection.destroy();
+    destroyConnection(connection);
     scheduleReconnect(client, "ready-timeout");
     return null;
   }
@@ -162,9 +199,8 @@ function registerVoicePresence(client) {
     }
 
     const targetChannelId = getVoiceChannelId();
-    const currentChannelId = newState.channelId || oldState.channelId;
 
-    if (currentChannelId !== targetChannelId) {
+    if (newState.channelId !== targetChannelId) {
       scheduleReconnect(client, "voice-state-update");
     }
   });
